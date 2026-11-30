@@ -31,6 +31,7 @@ PATH_SWM        = r"C:\Users\USER\Documents\MEVAL\Master Data\SWM_grouping_.xlsx
 PATH_PRICELIST  = r"C:\Users\USER\Documents\MEVAL\Master Data\PRICELIST MEVAL 01042026 INT.xlsx"
 PATH_SDO_AKTIF  = r"C:\Users\USER\Documents\MEVAL\Generate\selllin\data\SDO aktif.xlsx"
 PATH_PRODUCT    = r"C:\Users\USER\Documents\MEVAL\Master Data\Product Data.xlsx"
+PATH_SALES_RETURN = r"C:\Users\USER\Documents\MEVAL\Incentif\New folder\24 November 2026\(Compile) Sales - Sales return January - October 2026.xlsx"
 
 # Info cycle bulan ini — ganti setiap bulan
 CYCLE       = "C11"
@@ -855,6 +856,72 @@ def update_group(df_final, md_group):
     return df_final
 
 
+def normalize_dr(series):
+    """Samakan format DR Number: string, tanpa spasi, tanpa akhiran '.0'."""
+    return (series.astype(str).str.strip()
+                  .str.replace(r'\.0$', '', regex=True))
+
+
+def update_status_dr(df_final, sales_return):
+    """
+    Tambah kolom 'Status DR' dan update kolom 'Status' dari data Sales - Sales Return.
+
+    1. Status DR  : cek apakah DR Number ada di data Sales - Sales Return
+         - tidak ada → 'DELETE DR' (baris TIDAK dihapus, hanya ditandai)
+         - ada       → 'ADA'
+       Pengecekan hanya untuk baris yang SAP Date-nya masuk periode yang dicakup
+       file Sales - Sales Return. Di luar periode itu Status DR dikosongkan, karena
+       DR-nya memang tidak mungkin ada di file tersebut.
+    2. Status     : diupdate dari kolom TYPE (Converted / Unconverted) untuk DR yang ketemu.
+       DR yang punya lebih dari satu TYPE di file sumber (ambigu) → Status dibiarkan.
+    """
+    print("Updating Status DR & Status dari Sales - Sales Return...")
+
+    sr = sales_return[['TYPE', 'DOCNUM', 'ACTUAL PGI DATE']].copy()
+    sr['TYPE'] = sr['TYPE'].astype(str).str.strip()
+    sr = sr[sr['TYPE'].isin(['Converted', 'Unconverted'])]      # buang baris header ganda / kosong
+    sr = sr[sr['DOCNUM'].notna()]
+    sr['DOCNUM'] = normalize_dr(sr['DOCNUM'])
+    sr = sr[sr['DOCNUM'] != '']
+
+    # Periode yang dicakup file sumber
+    tgl = pd.to_datetime(sr['ACTUAL PGI DATE'], errors='coerce')
+    tgl_min, tgl_max = tgl.min().normalize(), tgl.max().normalize()
+    print(f"  Periode file Sales - Sales Return: {tgl_min.date()} s/d {tgl_max.date()}")
+
+    # TYPE per DR — DR dengan >1 TYPE dianggap ambigu
+    n_type    = sr.groupby('DOCNUM')['TYPE'].nunique()
+    ambiguous = n_type[n_type > 1].index
+    type_map  = (sr[~sr['DOCNUM'].isin(ambiguous)]
+                 .drop_duplicates('DOCNUM')
+                 .set_index('DOCNUM')['TYPE'])
+    if len(ambiguous):
+        print(f"  {len(ambiguous)} DR punya >1 TYPE di sumber, Status tidak diubah: {list(ambiguous)}")
+
+    dr        = normalize_dr(df_final['DR Number'])
+    sap_date  = pd.to_datetime(df_final['SAP Date'], errors='coerce').dt.normalize()
+    in_range  = sap_date.between(tgl_min, tgl_max)
+    ada       = dr.isin(set(sr['DOCNUM']))
+
+    df_final['Status DR'] = None
+    df_final.loc[in_range & ada,  'Status DR'] = ''
+    df_final.loc[in_range & ~ada, 'Status DR'] = 'DELETE DR'
+
+    # Update Status dari TYPE
+    upd = dr.isin(type_map.index)
+    new_status = dr[upd].map(type_map)
+    n_changed = (df_final.loc[upd, 'Status'].astype(str).str.strip() != new_status).sum()
+    df_final.loc[upd, 'Status'] = new_status
+
+    n_del   = (df_final['Status DR'] == 'DELETE DR').sum()
+    n_out   = (~in_range).sum()
+    print(f"  {(in_range & ada).sum()} baris ADA, {n_del} baris DELETE DR "
+          f"({df_final.loc[df_final['Status DR'] == 'DELETE DR', 'DR Number'].nunique()} DR unik).")
+    print(f"  {n_out} baris di luar periode file sumber (Status DR dikosongkan).")
+    print(f"  {upd.sum()} baris Status dicocokkan, {n_changed} di antaranya berubah nilai.")
+    return df_final
+
+
 # ============================================================
 # MAIN
 # ============================================================
@@ -885,6 +952,11 @@ def main():
 
     print("Loading Product Data...")
     product_data = pd.read_excel(PATH_PRODUCT)
+
+    print("Loading Sales - Sales Return...")
+    sales_return = pd.read_excel(PATH_SALES_RETURN,
+                                 usecols=['TYPE', 'DOCNUM', 'ACTUAL PGI DATE'],
+                                 dtype={'DOCNUM': str})
 
     print("Loading Group...")
     md_group = pd.read_excel(PATH_GROUP)
@@ -997,6 +1069,9 @@ def main():
         df_final['Chanel'].astype(str).str.upper().str.strip() != 'DIRECT MDI'
     ].reset_index(drop=True)
     print(f"Hapus {before - len(df_final)} baris Chanel DIRECT MDI.")
+
+    # Status DR + update Status dari Sales - Sales Return (paling akhir)
+    df_final = update_status_dr(df_final, sales_return)
 
     # 9. Simpan
     df_final.to_excel(OUTPUT_FINAL, index=False)
