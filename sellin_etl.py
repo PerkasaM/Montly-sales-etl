@@ -33,9 +33,51 @@ PATH_SDO_AKTIF  = r"C:\Users\USER\Documents\MEVAL\Generate\selllin\data\SDO akti
 PATH_PRODUCT    = r"C:\Users\USER\Documents\MEVAL\Master Data\Product Data.xlsx"
 PATH_SALES_RETURN = r"C:\Users\USER\Documents\MEVAL\Incentif\New folder\24 November 2026\(Compile) Sales - Sales return January - October 2026.xlsx"
 
+# Daftar SP khusus channel MODERN TRADE: Customer Code -> nama SP (diisi ke kolom SPV)
+# Tambah / ubah baris di sini kalau ada toko MT baru atau pindah SP
+SP_MODERN_TRADE = {
+    "1004999": "KANTA ABDULLAH",   # PT PRATAMA MANDIRI PRIMA (SUKATANI)-
+    "1006209": "KANTA ABDULLAH",   # PELITA BANGUNAN (PELITA HARAPAN)
+    "1003790": "ELZA PATAH ROZAK",   # PT. ANYAR RETAIL INDONESIA (RKM SUMEDANG)
+    "1003907": "KANTA ABDULLAH",   # PT SURYA MANDIRI BANGUNAN (MITRA BANGUNAN CIBARUSAH)
+    "1004540": "ELZA PATAH ROZAK",   # PT ANYAR RETAIL INDONESIA (RKM CIMAHI)
+    "1004825": "ELZA PATAH ROZAK",   # PT. ANYAR RETAIL INDONESIA (RKM CIPARAY)
+    "1004916": "ELZA PATAH ROZAK",   # PT ANYAR RETAIL INDONESIA (RKM RANCAEKEK)
+    "1004917": "ELZA PATAH ROZAK",   # PT ANYAR RETAIL INDONESIA (RKM GARUT)
+    "1004962": "ELZA PATAH ROZAK",   # PT ANYAR RETAIL INDONESIA (RKM KOPO)
+    "1005097": "ELZA PATAH ROZAK",   # PT ANYAR RETAIL INDONESIA (RKM TASIKMALAYA)
+    "1005361": "ELZA PATAH ROZAK",   # PT ANYAR RETAIL INDONESIA (RKM SOETA)
+    "1005648": "ELZA PATAH ROZAK",   # PT SATYA MULIA SENTOSA (DEPO SS TASIK)
+    "1006025": "KANTA ABDULLAH",   # PT KARYA MANDIRI KERAMINDO (MITRA BANGUNAN BEKASI)
+    "1006158": "ELZA PATAH ROZAK",   # PT ANYAR RETAIL INDONESIA (RKM A.YANI)
+    "1006265": "ELZA PATAH ROZAK",   # PT SATYA MULIA SENTOSA (DEPO SS GARUT)
+    "1007138": "ELZA PATAH ROZAK",   # PT ANYAR RETAIL INDONESIA (RKM CIBIRU)*
+    "1007289": "KANTA ABDULLAH",   # PT. ANYAR RETAIL INDONESIA (RKM PURWAKARTA)
+    "1007636": "KANTA ABDULLAH",   # PT. SURYA KENCANA KERAMINDO (MITRA BANGUNAN CIBUBUR)
+    "1008668": "ELZA PATAH ROZAK",   # PT ANYAR RETAIL INDONESIA (RKM BAYONGBONG)
+    "1009725": "ELZA PATAH ROZAK",   # PT. BERDIKARI INDO SUPER GROSIR*
+    "1010182": "ELZA PATAH ROZAK",   # PT ANYAR RETAIL INDONESIA (RKM CIWIDEY)
+    "1009934": "KANTA ABDULLAH",   # PT. CATUR MITRA SEJATI SENTOSA (MITRA 10 KARAWANG)
+    "1003625": "KANTA ABDULLAH",   # PT ROMA FORTUNA RETAILINDO(KARAWANG)
+    "1004589": "KANTA ABDULLAH",   # PT ROMA FORTUNA RETAILINDO(TELUK JAMBE)
+    "1005067": "ELZA PATAH ROZAK",   # PT CATURKARDA DEPO BANGUNAN (DEPO BANDUNG)
+    "1005069": "KANTA ABDULLAH",   # PT CATURKARDA DEPO BANGUNAN (DEPO BEKASI TIMUR )
+    "1005098": "KANTA ABDULLAH",   # PT SURYA MANDIRI BANGUNSINDO(BAZAR BANGUNAN BEKASI)
+    "1005106": "KANTA ABDULLAH",   # PT SURYA MANDIRI BANGUNSINDO(BAZAR BANGUNAN TAMBUN)
+    "1005355": "KANTA ABDULLAH",   # PT CATURKARDA DEPO BANGUNAN (DEPO KALIMALANG)
+    "1005708": "KANTA ABDULLAH",   # PT LOGAM PERKASA RETAILINDO(SUBANG)
+    "1006709": "KANTA ABDULLAH",   # PT TIRTA MULTI BANGUNAN (BEKASI)
+    "1006769": "KANTA ABDULLAH",   # PT CATURKARDA DEPO BANGUNAN (DEPO JATIWARINGIN)
+    "1009184": "ELZA PATAH ROZAK",   # ALPHA ANUGERAH ABADI* (ASIA BANGUNAN)
+    "1009524": "KANTA ABDULLAH",   # PT ROMA DIAMONDA RETAILINDO(PURWAKARTA)
+    "1009876": "KANTA ABDULLAH",   # PT CATURKARDA DEPO BANGUNAN (DEPO DEPOK)
+    "1010206": "KANTA ABDULLAH",   # INDAH ALAM >
+    "1006628": "KANTA ABDULLAH",   # PT TIRTA BANGUNAN BARU (SAWANGAN)
+}
+
 # Info cycle bulan ini — ganti setiap bulan
-CYCLE       = "C11"
-DUMMY_CYCLE = "C1126"
+CYCLE       = "C12"
+DUMMY_CYCLE = "C1226"
 MTD_SHEET   = "SAP CUMULATIVE"
 
 # File output
@@ -922,6 +964,55 @@ def update_status_dr(df_final, sales_return):
     return df_final
 
 
+def adjust_product_focus_mt(df_final):
+    """
+    Sesuaikan PRODUCT FOCUS khusus Chanel MODERN TRADE.
+    Pilihan PRODUCT FOCUS di MT: BULB, DOWNLIGHT, FLOODLIGHT, DECORATIVE, SWM, OTHERS.
+      - CAPSULE (default master)      -> OTHERS
+      - PG 1 = DECORATIVE             -> DECORATIVE (di master masih tercatat OTHERS)
+    Chanel selain MODERN TRADE tidak diubah.
+    """
+    print("Menyesuaikan PRODUCT FOCUS untuk Chanel MODERN TRADE...")
+
+    is_mt = df_final['Chanel'].astype(str).str.upper().str.strip() == 'MODERN TRADE'
+    focus = df_final['PRODUCT FOCUS'].astype(str).str.upper().str.strip()
+    pg1   = df_final['PG 1'].astype(str).str.upper().str.strip()
+
+    m_capsule = is_mt & (focus == 'CAPSULE')
+    m_decor   = is_mt & (pg1 == 'DECORATIVE')
+
+    df_final.loc[m_capsule, 'PRODUCT FOCUS'] = 'OTHERS'
+    df_final.loc[m_decor,   'PRODUCT FOCUS'] = 'DECORATIVE'     # setelah capsule, jadi DECORATIVE selalu menang
+
+    print(f"  {m_capsule.sum()} baris CAPSULE -> OTHERS, {m_decor.sum()} baris -> DECORATIVE (dari PG 1).")
+    return df_final
+
+
+def update_spv_mt(df_final, sp_map):
+    """
+    Isi kolom SPV untuk Chanel MODERN TRADE berdasarkan Customer Code
+    (daftar SP_MODERN_TRADE). Tidak ada kolom baru.
+    Hanya baris MODERN TRADE yang Customer Code-nya ada di daftar yang diisi / ditimpa;
+    baris lain (non-MT, atau MT yang tidak ada di daftar) dibiarkan.
+    Harus dijalankan SETELAH update_spv_asm_rsm agar tidak tertimpa.
+    """
+    print("Mengisi kolom SPV untuk Chanel MODERN TRADE dari daftar SP...")
+
+    is_mt  = df_final['Chanel'].astype(str).str.upper().str.strip() == 'MODERN TRADE'
+    code   = df_final['Customer Code'].astype(str).str.strip()
+    in_map = code.isin(sp_map.keys())
+    mask   = is_mt & in_map
+
+    new_spv  = code[mask].map(sp_map)
+    n_change = (df_final.loc[mask, 'SPV'].astype(str).str.upper().str.strip() != new_spv).sum()
+    df_final.loc[mask, 'SPV'] = new_spv
+
+    mt_tanpa_sp = code[is_mt & ~in_map].nunique()
+    print(f"  {mask.sum()} baris SPV diisi dari daftar SP ({n_change} di antaranya berubah nilai).")
+    print(f"  {mt_tanpa_sp} Customer Code MODERN TRADE tidak ada di daftar SP (SPV dibiarkan).")
+    return df_final
+
+
 # ============================================================
 # MAIN
 # ============================================================
@@ -1059,6 +1150,12 @@ def main():
 
     # Tambah kolom PRODUCT FOCUS dan CATEGORY dari Product Data (paling akhir)
     df_final = update_product_focus_category(df_final, product_data)
+
+    # PRODUCT FOCUS khusus MODERN TRADE (capsule -> others, decorative dari PG 1)
+    df_final = adjust_product_focus_mt(df_final)
+
+    # SPV khusus MODERN TRADE dari daftar SP (setelah update_spv_asm_rsm)
+    df_final = update_spv_mt(df_final, SP_MODERN_TRADE)
 
     # Update GROUP dari md_group (seluruh histori)
     df_final = update_group(df_final, md_group)
