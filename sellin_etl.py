@@ -11,16 +11,17 @@ Flow:
   concatsellin → gabung raw_new ke raw_old + update alamat + handle duplikat DR Number
 """
 
+import warnings
 import pandas as pd
 
 # ============================================================
 # CONFIG — update bagian ini setiap bulan
 # ============================================================
 
-PATH_RAW_OLD    = r"C:\Users\USER\Documents\MEVAL\Raw data\Raw Data Sell IN - 2023-2026 (C1026) Rev3.xlsx"
+PATH_RAW_OLD    = r"C:\Users\USER\Documents\MEVAL\Raw data\Raw Data Sell IN - 2024-2026 (C1126) Rev 1.xlsx"
 PATH_TEMPLATE   = r"C:\Users\USER\Documents\MEVAL\TEMPLATE\2026\TEMPLATE_SELL_IN_SAP 040426.xlsx"
 PATH_SAP        = r"C:\Users\USER\Documents\SAP\SAP GUI\export customermasterlist 16102026.XLSX"
-PATH_MTD_YTD    = r"C:\Users\USER\Documents\MEVAL\MTD YTD\2026\C11\MTD YTD REPORT C11 23.11.2026 FINAL.xlsx"
+PATH_MTD_YTD    = r"C:\Users\USER\Documents\MEVAL\MTD YTD\2026\C12\MTD YTD REPORT C12 17.12.2026.xlsx"
 PATH_SDO_UPDATE = r"C:\Users\USER\Documents\MEVAL\SDO\SDO UPDATE C10_ALL_AREA_DIRECT november.xlsx"
 PATH_MD_SKU     = r"C:\Users\USER\Documents\MEVAL\Master Data\skuu6.xlsx"
 PATH_SPVRSM     = r"C:\Users\USER\Documents\MEVAL\Master Data\spv rsm.xlsx"
@@ -74,6 +75,10 @@ SP_MODERN_TRADE = {
     "1010206": "KANTA ABDULLAH",   # INDAH ALAM >
     "1006628": "KANTA ABDULLAH",   # PT TIRTA BANGUNAN BARU (SAWANGAN)
 }
+
+# Nama kolom output yang mengikuti header raw data lama (ubah di sini kalau header berubah)
+COL_STATUS_DR = "STATUS DR"
+COL_TYPE      = "Customer Type"   # diisi dari kolom `type` di sheet MD_TOKO
 
 # Info cycle bulan ini — ganti setiap bulan
 CYCLE       = "C12"
@@ -406,8 +411,8 @@ def process_new_month(md_toko, md_sdo, md_sdo_updated, md_sku, spvrsm,
         'Status':               df['TYPE'],
     })
 
-    # --- Join MD_TOKO (type → Type) ---
-    md_toko_join = md_toko.rename(columns={'type': 'Type'}).drop_duplicates('Customer Code')
+    # --- Join MD_TOKO (type → Customer Type) ---
+    md_toko_join = md_toko.rename(columns={'type': COL_TYPE}).drop_duplicates('Customer Code')
     raw_new = pd.merge(raw_new, md_toko_join, on='Customer Code', how='left')
 
     # Fallback Customer Name dari kolom NAME1 di MTD jika tidak ada di MD_TOKO
@@ -501,7 +506,7 @@ def process_new_month(md_toko, md_sdo, md_sdo_updated, md_sku, spvrsm,
     # --- Reorder kolom sesuai raw_old ---
     col_order = [
         'Customer Code', 'Customer Name', 'Address', 'City', 'Provinsi', 'Region', 'Reg2',
-        'Type', 'TypeDummy', 'Chanel', 'Sales Group', 'PLANT', 'STORELOC',
+        COL_TYPE, 'TypeDummy', 'Chanel', 'Sales Group', 'PLANT', 'STORELOC',
         'SDO Name', 'SDO Update', 'Status SDO',
         'SKU Code', 'Internal Code', 'Desc', 'Brand', 'PG', 'SUBPG',
         'Total (with VAT)', 'REG/FREE', 'DR Number', 'SAP Date', 'QTY',
@@ -945,9 +950,9 @@ def update_status_dr(df_final, sales_return):
     in_range  = sap_date.between(tgl_min, tgl_max)
     ada       = dr.isin(set(sr['DOCNUM']))
 
-    df_final['Status DR'] = None
-    df_final.loc[in_range & ada,  'Status DR'] = ''
-    df_final.loc[in_range & ~ada, 'Status DR'] = 'DELETE DR'
+    df_final[COL_STATUS_DR] = None
+    df_final.loc[in_range & ada,  COL_STATUS_DR] = ''
+    df_final.loc[in_range & ~ada, COL_STATUS_DR] = 'DELETE DR'
 
     # Update Status dari TYPE
     upd = dr.isin(type_map.index)
@@ -955,10 +960,10 @@ def update_status_dr(df_final, sales_return):
     n_changed = (df_final.loc[upd, 'Status'].astype(str).str.strip() != new_status).sum()
     df_final.loc[upd, 'Status'] = new_status
 
-    n_del   = (df_final['Status DR'] == 'DELETE DR').sum()
+    n_del   = (df_final[COL_STATUS_DR] == 'DELETE DR').sum()
     n_out   = (~in_range).sum()
     print(f"  {(in_range & ada).sum()} baris ADA, {n_del} baris DELETE DR "
-          f"({df_final.loc[df_final['Status DR'] == 'DELETE DR', 'DR Number'].nunique()} DR unik).")
+          f"({df_final.loc[df_final[COL_STATUS_DR] == 'DELETE DR', 'DR Number'].nunique()} DR unik).")
     print(f"  {n_out} baris di luar periode file sumber (Status DR dikosongkan).")
     print(f"  {upd.sum()} baris Status dicocokkan, {n_changed} di antaranya berubah nilai.")
     return df_final
@@ -1013,6 +1018,39 @@ def update_spv_mt(df_final, sp_map):
     return df_final
 
 
+def align_columns_case(df, reference_cols, nama='raw_old', abaikan=()):
+    """
+    Samakan nama kolom df dengan kolom referensi (raw_new) yang bedanya hanya huruf besar/kecil
+    atau spasi tepi, misalnya 'type' vs 'Type'. Tanpa ini, pd.concat menganggapnya dua kolom
+    berbeda dan hasil Excel punya kolom tambahan.
+      - Kolom referensi belum ada di df -> kolom di-rename.
+      - Kolom referensi sudah ada       -> isinya digabung (yang kosong diisi), kolom varian dibuang.
+    Juga mencetak kolom yang hanya ada di salah satu sisi supaya mudah dicek.
+    """
+    ref = {str(c).strip().lower(): c for c in reference_cols}
+    df = df.loc[:, ~df.columns.duplicated()].copy()
+
+    for c in list(df.columns):
+        target = ref.get(str(c).strip().lower())
+        if target is None or target == c:
+            continue
+        if target in df.columns:
+            df[target] = df[target].combine_first(df[c])
+            df = df.drop(columns=[c])
+            print(f"  Kolom '{c}' di {nama} digabung ke '{target}' lalu dibuang.")
+        else:
+            df = df.rename(columns={c: target})
+            print(f"  Kolom '{c}' di {nama} di-rename jadi '{target}'.")
+
+    extra   = [c for c in df.columns if c not in set(reference_cols) and c not in set(abaikan)]
+    missing = [c for c in reference_cols if c not in df.columns]
+    if extra:
+        print(f"  WARN: kolom hanya ada di {nama}, tidak ada di raw_new: {extra}")
+    if missing:
+        print(f"  Info: kolom raw_new yang belum ada di {nama}: {missing}")
+    return df
+
+
 # ============================================================
 # MAIN
 # ============================================================
@@ -1045,9 +1083,15 @@ def main():
     product_data = pd.read_excel(PATH_PRODUCT)
 
     print("Loading Sales - Sales Return...")
-    sales_return = pd.read_excel(PATH_SALES_RETURN,
-                                 usecols=['TYPE', 'DOCNUM', 'ACTUAL PGI DATE'],
-                                 dtype={'DOCNUM': str})
+    # Kolom SO DATE di file ini punya banyak sel #VALUE! (serial tanggal -693595).
+    # Kolom itu tidak dipakai, jadi warning openpyxl-nya disembunyikan (hanya untuk load ini).
+    with warnings.catch_warnings():
+        warnings.filterwarnings('ignore',
+                                message=r'Cell .* is marked as a date but the serial value',
+                                category=UserWarning)
+        sales_return = pd.read_excel(PATH_SALES_RETURN,
+                                     usecols=['TYPE', 'DOCNUM', 'ACTUAL PGI DATE'],
+                                     dtype={'DOCNUM': str})
 
     print("Loading Group...")
     md_group = pd.read_excel(PATH_GROUP)
@@ -1097,6 +1141,9 @@ def main():
     # 7. Load raw_old + bersihkan
     print("\nLoading raw_old...")
     raw_old = pd.read_excel(PATH_RAW_OLD, sheet_name='Sheet1')
+    # CATEGORY, PRODUCT FOCUS, STATUS DR memang baru dibuat di langkah akhir, bukan kolom nyasar
+    raw_old = align_columns_case(raw_old, raw_new.columns, 'raw_old',
+                                 abaikan=('CATEGORY', 'PRODUCT FOCUS', COL_STATUS_DR))
     ms_dc   = pd.read_excel(PATH_MS_DC)
     raw_old = update_desc_brand(raw_old, ms_dc)
     raw_old = update_sdo_raw_old(raw_old, sdo_update)
